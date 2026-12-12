@@ -318,7 +318,9 @@ func TestProviderBootRejectsInvalidConfigAndFakeOutsideTesting(t *testing.T) {
 		{"CLAMAV_CLIENT_EXCEPTIONS": "maybe"},
 		{"CLAMAV_PASS_ON_ERROR": "maybe"},
 		{"CLAMAV_SOCKET_CONNECT_TIMEOUT": "0"},
+		{"CLAMAV_SOCKET_CONNECT_TIMEOUT": "9223372036854775807"},
 		{"CLAMAV_SOCKET_READ_TIMEOUT": "notaduration"},
+		{"CLAMAV_SOCKET_READ_TIMEOUT": "9223372036854775807"},
 		{"CLAMAV_CHUNK_SIZE": "128"},
 		{"CLAMAV_STREAM_MAX_LENGTH": "0"},
 		{"CLAMAV_CLIENT_EXCEPTIONS": "true", "CLAMAV_PASS_ON_ERROR": "true"},
@@ -525,6 +527,119 @@ func TestContextHelpersAndRuleEach(t *testing.T) {
 	}
 	if res, err := laravelclamav.ScanFile(ctx, fPath); err != nil || !res.IsOK() {
 		t.Fatalf("ScanFile: res=%+v err=%v", res, err)
+	}
+}
+
+type spyScanner struct {
+	mu           sync.Mutex
+	noFollowCall int
+	readerCall   int
+	res          clamav.ScanResult
+	err          error
+}
+
+func (s *spyScanner) Ping(context.Context) error              { return nil }
+func (s *spyScanner) Version(context.Context) (string, error) { return "ClamAV/Spy", nil }
+func (s *spyScanner) ScanBytes(context.Context, []byte) (clamav.ScanResult, error) {
+	return s.res, s.err
+}
+func (s *spyScanner) ScanFile(context.Context, string) (clamav.ScanResult, error) {
+	return s.res, s.err
+}
+func (s *spyScanner) ScanReader(context.Context, io.Reader) (clamav.ScanResult, error) {
+	s.mu.Lock()
+	s.readerCall++
+	s.mu.Unlock()
+	return s.res, s.err
+}
+func (s *spyScanner) ScanFileNoFollow(context.Context, string) (clamav.ScanResult, error) {
+	s.mu.Lock()
+	s.noFollowCall++
+	s.mu.Unlock()
+	return s.res, s.err
+}
+
+func TestMultipartUploadsUseScanFileNoFollowAndSecurityInvariants(t *testing.T) {
+	t.Parallel()
+
+	// 1. Ordinary HTTP multipart POST (single and multi-file) MUST invoke
+	// ScanFileNoFollow, NOT ScanReader.
+	spy := &spyScanner{res: clamav.OKResult("stream")}
+	app := newUploadApp(t, laravelclamav.New(func(cfg *laravelclamav.Config) {
+		cfg.Scanner = spy
+	}), nil, nil)
+
+	app.WithHeader("Accept", "application/json").Upload("/api/single", nil,
+		webtest.File{Field: "file", Name: "doc.txt", Content: []byte("clean")},
+	).AssertOK()
+
+	app.WithHeader("Accept", "application/json").Upload("/api/multi", nil,
+		webtest.File{Field: "files[0]", Name: "a.txt", Content: []byte("a")},
+		webtest.File{Field: "files[1]", Name: "b.txt", Content: []byte("b")},
+	).AssertOK()
+
+	if spy.noFollowCall != 3 || spy.readerCall != 0 {
+		t.Fatalf("multipart uploads must route through ScanFileNoFollow: noFollow=%d reader=%d", spy.noFollowCall, spy.readerCall)
+	}
+
+	// 2. Custom Scanner returning FOUND alongside an error must still reject
+	// even when PassOnError=true.
+	foundWithErrSpy := &spyScanner{
+		res: clamav.FoundResult("stream", "Custom.Found.With.Err"),
+		err: clamav.ErrTimeout,
+	}
+	foundErrApp := newUploadApp(t, laravelclamav.New(func(cfg *laravelclamav.Config) {
+		cfg.PassOnError = true
+		cfg.Scanner = foundWithErrSpy
+	}), nil, nil)
+	foundErrApp.WithHeader("Accept", "application/json").Upload("/api/single", nil,
+		webtest.File{Field: "file", Name: "doc.txt", Content: []byte("payload")},
+	).AssertStatus(http.StatusUnprocessableEntity)
+
+	// 3. Client-side ErrStreamLimitExceeded must still fail validation even when PassOnError=true.
+	limitSpy := &spyScanner{err: clamav.ErrStreamLimitExceeded}
+	limitApp := newUploadApp(t, laravelclamav.New(func(cfg *laravelclamav.Config) {
+		cfg.PassOnError = true
+		cfg.Scanner = limitSpy
+	}), nil, nil)
+	limitApp.WithHeader("Accept", "application/json").Upload("/api/single", nil,
+		webtest.File{Field: "file", Name: "big.bin", Content: []byte("oversized")},
+	).AssertStatus(http.StatusUnprocessableEntity)
+
+	// 4. Contradictory per-rule ClientExceptions+PassOnError must fail even when SkipValidation=true.
+	conflictRule := laravelclamav.Rule().ClientExceptions(true).PassOnError(true).SkipValidation(true)
+	conflictApp := newUploadApp(t, laravelclamav.New(func(cfg *laravelclamav.Config) {
+		cfg.Scanner = clamavtest.New()
+	}), nil, &conflictRule)
+	conflictApp.WithHeader("Accept", "application/json").Upload("/api/single", nil,
+		webtest.File{Field: "file", Name: "doc.txt", Content: []byte("x")},
+	).AssertStatus(http.StatusInternalServerError)
+
+	// 5. Mixed []any slice with a valid file + non-file must reject without scanning any file.
+	rawSpy := &spyScanner{res: clamav.OKResult("stream")}
+	rawApp, err := buildTestApp(t, laravelclamav.New(func(cfg *laravelclamav.Config) {
+		cfg.Scanner = rawSpy
+	}), map[string]string{"APP_ENV": "testing"})
+	if err != nil {
+		t.Fatalf("build app: %v", err)
+	}
+	defer rawApp.Close()
+
+	mixedField := validation.Field{
+		Path:    "files",
+		Present: true,
+		Value: []any{
+			failingValidationFile{name: "first.txt", openErr: os.ErrNotExist},
+			"/etc/passwd",
+		},
+	}
+	err = laravelclamav.Rule().Validate(rawApp.Context(context.Background()), mixedField)
+	var failure *validation.Failure
+	if !errors.As(err, &failure) {
+		t.Fatalf("expected validation.Failure for mixed slice, got %T %v", err, err)
+	}
+	if rawSpy.noFollowCall != 0 || rawSpy.readerCall != 0 {
+		t.Fatalf("mixed invalid slice must not open or scan any file: noFollow=%d reader=%d", rawSpy.noFollowCall, rawSpy.readerCall)
 	}
 }
 

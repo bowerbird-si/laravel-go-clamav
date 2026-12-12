@@ -16,7 +16,7 @@ func tryReadNonBlocking(conn net.Conn, buf []byte) (int, bool, error) {
 	}
 	sc, ok := conn.(syscall.Conn)
 	if !ok {
-		return 0, true, nil
+		return 0, false, protocolError("connection does not support non-blocking premature-reply probing")
 	}
 	rawConn, err := sc.SyscallConn()
 	if err != nil {

@@ -66,7 +66,7 @@ func appOptions() laravel.Options {
 }
 ```
 
-When a client posts a multipart form with a `document` file:
+When a client posts a multipart form with a `document` file (include a CSRF token on `Web` routes, or register the endpoint under `API` routes for stateless multipart APIs):
 
 - `clamd` returns `stream: OK` -> validation passes and your handler runs.
 - `clamd` returns `stream: <signature> FOUND` -> validation fails with HTTP 422 and `document contains virus.`.

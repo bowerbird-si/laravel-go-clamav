@@ -135,6 +135,7 @@ status = "covered"
 core = true
 tests = [
   "client_test.go::TestScanCleanAndEICAROverTCPAndUnix",
+  "client_test.go::TestTCPDirectTakesPrecedenceOverExistingUnixSocketAndNonNotExistDoesNotFallback",
   "laravelclamav/conformance_test.go::TestValidationRuleMatchesPHPFixtures",
   "testdata/conformance/validation-rules.json#rule-clean-file-tcp",
 ]

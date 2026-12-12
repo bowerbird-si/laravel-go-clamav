@@ -16,8 +16,10 @@ type uploadInvoice struct {
 func (f *uploadInvoice) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Invoice,
+			rule.Bail,
 			rule.Required,
 			rule.File,
+			rule.Mimes("pdf"),
 			rule.Max(10*1024),
 			laravelclamav.Rule().Message("The :attribute file did not pass antivirus screening."),
 		),
@@ -25,7 +27,7 @@ func (f *uploadInvoice) Rules() validation.Rules {
 }
 ```
 
-**How it works and pitfalls:** Put `rule.Max` before `laravelclamav.Rule()` so oversized uploads fail before dialing `clamd`. Keep `CLAMAV_STREAM_MAX_LENGTH` and `clamd.conf`'s `StreamMaxLength` at least as large as `rule.Max`.
+**How it works and pitfalls:** Include `rule.Bail` and put `rule.Mimes("pdf")` and `rule.Max` ahead of `laravelclamav.Rule()` so non-PDF or oversized uploads fail immediately without dialing `clamd`. Keep `CLAMAV_STREAM_MAX_LENGTH` and `clamd.conf`'s `StreamMaxLength` at least as large as `rule.Max`.
 
 ## Recipe 2: Validate a batch of uploaded files
 
@@ -90,4 +92,4 @@ func (f *uploadDebugLog) Rules() validation.Rules {
 }
 ```
 
-**How it works and pitfalls:** `PassOnError(true)` only permits connection failures, timeouts, malformed replies, and daemon `ERROR` replies to pass (logging a warning with the static category). A `FOUND` reply always fails validation. If `CLAMAV_CLIENT_EXCEPTIONS=true` is enabled globally, pair `.ClientExceptions(false)` with `.PassOnError(true)` because combining both returns HTTP 500.
+**How it works and pitfalls:** `PassOnError(true)` only permits connection failures, timeouts, malformed replies, and daemon `ERROR` replies to pass (logging a warning with the static category). A `FOUND` reply, a client-side `StreamMaxLength` violation (`ErrStreamLimitExceeded`), and an unreadable file (`ErrFileUnreadable`) never pass. If `CLAMAV_CLIENT_EXCEPTIONS=true` is enabled globally, pair `.ClientExceptions(false)` with `.PassOnError(true)` because combining both returns HTTP 500.

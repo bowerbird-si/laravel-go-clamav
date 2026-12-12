@@ -69,8 +69,8 @@ func (r ValidationRule) Message(message string) ValidationRule {
 // PassOnError overrides [Config.PassOnError] for this field.
 //
 // When true, unreachable daemons, timeouts, daemon ERROR replies, and malformed
-// replies pass validation instead of failing. Detected viruses (FOUND) always
-// fail validation.
+// replies pass validation instead of failing. Detected viruses (FOUND),
+// client-side StreamMaxLength violations, and unreadable files never pass.
 func (r ValidationRule) PassOnError(pass bool) ValidationRule {
 	r.passOnError = &pass
 	return r
@@ -95,14 +95,6 @@ func (r ValidationRule) SkipValidation(skip bool) ValidationRule {
 func (r ValidationRule) Validate(ctx context.Context, field validation.Field) error {
 	svc := serviceFrom(ctx)
 
-	skipValidation := svc.skipValidation
-	if r.skipValidation != nil {
-		skipValidation = *r.skipValidation
-	}
-	if skipValidation {
-		return nil
-	}
-
 	clientExceptions := svc.clientExceptions
 	if r.clientExceptions != nil {
 		clientExceptions = *r.clientExceptions
@@ -123,6 +115,14 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 		}
 	}
 
+	skipValidation := svc.skipValidation
+	if r.skipValidation != nil {
+		skipValidation = *r.skipValidation
+	}
+	if skipValidation {
+		return nil
+	}
+
 	message := svc.message
 	if strings.TrimSpace(r.message) != "" {
 		message = r.message
@@ -133,6 +133,12 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	}
 
 	if file, ok := field.File(); ok {
+		// On ordinary Laravel multipart forms bound to *web.Upload (including
+		// rule.Each items), prefer the bound *web.Upload so ScanFileNoFollow
+		// opens the temporary file with O_NONBLOCK|O_NOFOLLOW on Unix.
+		if upload, ok := boundUpload(field); ok {
+			return validateFileItem(ctx, svc, nil, upload, field, message, clientExceptions, passOnError)
+		}
 		return validateFileItem(ctx, svc, file, nil, field, message, clientExceptions, passOnError)
 	}
 	if upload, ok := field.Value.(*web.Upload); ok {
@@ -142,8 +148,9 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 		return validateFileItem(ctx, svc, nil, upload, field, message, clientExceptions, passOnError)
 	}
 
-	// Batch upload slices: scan every element (matching PHP's non-short-circuiting
-	// loop) so a later fatal error is never masked by an earlier rejection.
+	// Batch upload slices: first validate all element types without touching
+	// disk or the daemon, then scan every valid file sequentially (matching
+	// PHP's non-short-circuiting loop) so a later fatal error is never masked.
 	switch items := field.Value.(type) {
 	case []any:
 		return validateAnySlice(ctx, svc, items, field, message, clientExceptions, passOnError)
@@ -158,6 +165,46 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	}
 }
 
+type uploadTarget struct {
+	file   validation.File
+	upload *web.Upload
+}
+
+func boundUpload(field validation.Field) (*web.Upload, bool) {
+	bound, ok := field.Bound()
+	if !ok {
+		return nil, false
+	}
+	switch u := bound.(type) {
+	case web.Upload:
+		if u.Path() != "" {
+			return &u, true
+		}
+	case *web.Upload:
+		if u != nil && u.Path() != "" {
+			return u, true
+		}
+	}
+	return nil, false
+}
+
+func boundUploads(field validation.Field) ([]*web.Upload, bool) {
+	bound, ok := field.Bound()
+	if !ok {
+		return nil, false
+	}
+	uploads, ok := bound.([]*web.Upload)
+	if !ok || len(uploads) == 0 {
+		return nil, false
+	}
+	for _, u := range uploads {
+		if u == nil || u.Path() == "" {
+			return nil, false
+		}
+	}
+	return uploads, true
+}
+
 func validateAnySlice(
 	ctx context.Context,
 	svc *service,
@@ -166,36 +213,34 @@ func validateAnySlice(
 	message string,
 	clientExceptions, passOnError bool,
 ) error {
-	var rejection error
+	// Pass 1: validate every element type before opening any file or calling clamd.
+	targets := make([]uploadTarget, 0, len(items))
 	for _, item := range items {
-		var err error
 		switch v := item.(type) {
 		case validation.File:
 			if v == nil {
-				err = field.Fail(message)
-			} else {
-				err = validateFileItem(ctx, svc, v, nil, field, message, clientExceptions, passOnError)
+				return field.Fail(message)
 			}
+			targets = append(targets, uploadTarget{file: v})
 		case *web.Upload:
 			if v == nil {
-				err = field.Fail(message)
-			} else {
-				err = validateFileItem(ctx, svc, nil, v, field, message, clientExceptions, passOnError)
+				return field.Fail(message)
 			}
+			targets = append(targets, uploadTarget{upload: v})
 		default:
-			err = field.Fail(message)
-		}
-		if err != nil {
-			var failure *validation.Failure
-			if !errors.As(err, &failure) {
-				return err
-			}
-			if rejection == nil {
-				rejection = err
-			}
+			return field.Fail(message)
 		}
 	}
-	return rejection
+
+	// When the slice is bound to []*web.Upload, route each element through
+	// ScanFileNoFollow so Unix opens use O_NONBLOCK|O_NOFOLLOW.
+	if uploads, ok := boundUploads(field); ok && len(uploads) == len(targets) {
+		for i, u := range uploads {
+			targets[i] = uploadTarget{upload: u}
+		}
+	}
+
+	return scanTargets(ctx, svc, targets, field, message, clientExceptions, passOnError)
 }
 
 func validateFileSlice(
@@ -206,25 +251,19 @@ func validateFileSlice(
 	message string,
 	clientExceptions, passOnError bool,
 ) error {
-	var rejection error
+	targets := make([]uploadTarget, 0, len(items))
 	for _, item := range items {
-		var err error
 		if item == nil {
-			err = field.Fail(message)
-		} else {
-			err = validateFileItem(ctx, svc, item, nil, field, message, clientExceptions, passOnError)
+			return field.Fail(message)
 		}
-		if err != nil {
-			var failure *validation.Failure
-			if !errors.As(err, &failure) {
-				return err
-			}
-			if rejection == nil {
-				rejection = err
-			}
+		targets = append(targets, uploadTarget{file: item})
+	}
+	if uploads, ok := boundUploads(field); ok && len(uploads) == len(targets) {
+		for i, u := range uploads {
+			targets[i] = uploadTarget{upload: u}
 		}
 	}
-	return rejection
+	return scanTargets(ctx, svc, targets, field, message, clientExceptions, passOnError)
 }
 
 func validateUploadSlice(
@@ -235,14 +274,27 @@ func validateUploadSlice(
 	message string,
 	clientExceptions, passOnError bool,
 ) error {
-	var rejection error
+	targets := make([]uploadTarget, 0, len(items))
 	for _, item := range items {
-		var err error
 		if item == nil {
-			err = field.Fail(message)
-		} else {
-			err = validateFileItem(ctx, svc, nil, item, field, message, clientExceptions, passOnError)
+			return field.Fail(message)
 		}
+		targets = append(targets, uploadTarget{upload: item})
+	}
+	return scanTargets(ctx, svc, targets, field, message, clientExceptions, passOnError)
+}
+
+func scanTargets(
+	ctx context.Context,
+	svc *service,
+	targets []uploadTarget,
+	field validation.Field,
+	message string,
+	clientExceptions, passOnError bool,
+) error {
+	var rejection error
+	for _, target := range targets {
+		err := validateFileItem(ctx, svc, target.file, target.upload, field, message, clientExceptions, passOnError)
 		if err != nil {
 			var failure *validation.Failure
 			if !errors.As(err, &failure) {
@@ -266,6 +318,15 @@ func validateFileItem(
 	clientExceptions, passOnError bool,
 ) error {
 	res, err := scanUploaded(ctx, svc, file, upload)
+	// Always honour a FOUND verdict before consulting err or PassOnError so a
+	// custom Scanner returning both FOUND and an error can never fail open.
+	if res.IsFound() {
+		slog.WarnContext(ctx, "clamav: upload rejected because a signature matched",
+			"field", field.Path,
+			"verdict", "found",
+		)
+		return field.Fail(message)
+	}
 	if err != nil {
 		if errors.Is(err, clamav.ErrFileUnreadable) {
 			// PHP's ClamAv::validateFileWithClamAv always throws forNonReadableFile
@@ -293,7 +354,9 @@ func validateFileItem(
 				Err:     staticCategorySentinel(err),
 			}
 		}
-		if passOnError {
+		// Client-side StreamMaxLength violations are upload-size rejections, not
+		// daemon outages, so PassOnError never lets oversized uploads pass.
+		if passOnError && !errors.Is(err, clamav.ErrStreamLimitExceeded) {
 			slog.WarnContext(ctx, "clamav: client error ignored because pass_on_error is enabled",
 				"field", field.Path,
 				"category", category,

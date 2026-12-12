@@ -8,11 +8,11 @@ text = "Implements INSTREAM, PING, and VERSION over Unix domain sockets and TCP 
 
 [[feature]]
 title = "Fail closed by default"
-text = "Unreachable daemons, timeouts, premature OK replies, trailing records, daemon ERROR replies, and malformed responses never count as clean unless PassOnError is explicitly enabled."
+text = "Unreachable daemons, timeouts, observed premature OK replies, trailing records, daemon ERROR replies, and malformed responses never count as clean unless PassOnError is explicitly enabled."
 
 [[feature]]
 title = "Bounded streaming and single deadline"
-text = "Streams uploads in one reusable chunk buffer without buffering whole files, enforcing StreamMaxLength and one overall context deadline through EOF."
+text = "Streams uploads in one reusable chunk buffer without buffering whole files, enforcing StreamMaxLength and one overall socket and context deadline through EOF."
 
 [[feature]]
 title = "Stdlib-only core package"

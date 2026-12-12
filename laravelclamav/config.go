@@ -61,9 +61,10 @@ type Config struct {
 	// (CLAMAV_PASS_ON_ERROR, default false).
 	//
 	// Fail closed by default: leave false unless you intentionally trade virus
-	// screening for availability during daemon outages. Detected viruses (FOUND)
-	// always fail validation regardless of this setting. Cannot be combined with
-	// ClientExceptions.
+	// screening for availability during daemon outages. Detected viruses (FOUND),
+	// client-side StreamMaxLength violations (ErrStreamLimitExceeded), and
+	// unreadable files (ErrFileUnreadable) never pass under PassOnError. Cannot
+	// be combined with ClientExceptions.
 	PassOnError bool
 
 	// SkipValidation bypasses ClamAV scanning and passes validation without
@@ -218,8 +219,9 @@ func parseEnvTimeout(raw string) (time.Duration, error) {
 		return 0, errors.New("isn't a positive number of seconds or Go duration")
 	}
 	if isAllASCIIDigits(trimmed) {
+		const maxSecs = int64(clamav.MaxTimeout / time.Second)
 		secs, err := strconv.ParseInt(trimmed, 10, 64)
-		if err != nil || secs <= 0 || time.Duration(secs)*time.Second > clamav.MaxTimeout {
+		if err != nil || secs <= 0 || secs > maxSecs {
 			return 0, fmt.Errorf("isn't a positive timeout up to %s", clamav.MaxTimeout)
 		}
 		return time.Duration(secs) * time.Second, nil

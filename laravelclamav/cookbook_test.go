@@ -29,8 +29,10 @@ type cookbookInvoiceForm struct {
 func (f *cookbookInvoiceForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Invoice,
+			rule.Bail,
 			rule.Required,
 			rule.File,
+			rule.Mimes("pdf"),
 			rule.Max(10*1024),
 			laravelclamav.Rule().Message("The :attribute file did not pass antivirus screening."),
 		),
@@ -100,13 +102,14 @@ func TestCookbookRecipesCompileAndPass(t *testing.T) {
 		},
 	})
 
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
 	app.WithHeader("Accept", "application/json").Upload("/api/invoices", nil,
-		webtest.File{Field: "invoice", Name: "inv.pdf", Content: []byte("clean pdf")},
+		webtest.File{Field: "invoice", Name: "inv.pdf", Content: pdfBytes},
 	).AssertOK()
 
 	fake.InfectedEICAR()
 	res := app.WithHeader("Accept", "application/json").Upload("/api/invoices", nil,
-		webtest.File{Field: "invoice", Name: "bad.pdf", Content: []byte("bad")},
+		webtest.File{Field: "invoice", Name: "bad.pdf", Content: pdfBytes},
 	)
 	res.AssertStatus(http.StatusUnprocessableEntity)
 	assertValidationError(t, res.Body, "invoice", "The invoice file did not pass antivirus screening.")

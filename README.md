@@ -59,7 +59,7 @@ func appOptions() laravel.Options {
 }
 ```
 
-The same code is in [`laravelclamav/example_test.go`](laravelclamav/example_test.go) (CI compiles it; it requires a running application and `clamd` socket to serve requests). A standalone core client example that runs in CI is in [`example_test.go`](example_test.go).
+The same fragment is in [`laravelclamav/example_test.go`](laravelclamav/example_test.go) (CI compiles it; pass `laravel.Options` to `laravel.New` in `main` with a running `clamd` socket, and include a CSRF token for `Web` routes or mount under `API` routes). A standalone core client example that runs in CI is in [`example_test.go`](example_test.go).
 
 ## PHP parity
 
@@ -94,7 +94,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-clamav/blob/main/docs
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-42 tests · 39 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+45 tests · 39 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

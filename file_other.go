@@ -9,12 +9,19 @@ import (
 	"strings"
 )
 
-func openRegularFile(path string, _ bool, maxLen int64) (*os.File, error) {
+func openRegularFile(path string, noFollow bool, maxLen int64) (*os.File, error) {
 	if path == "" || strings.IndexByte(path, 0) >= 0 {
 		return nil, &Error{
 			Kind:    ErrFileUnreadable,
 			Op:      "open",
 			Message: "file path is invalid",
+		}
+	}
+	if noFollow {
+		return nil, &Error{
+			Kind:    ErrFileUnreadable,
+			Op:      "open",
+			Message: "non-blocking O_NOFOLLOW file open is not supported on this platform",
 		}
 	}
 

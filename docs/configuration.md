@@ -12,7 +12,7 @@ Configure `laravel-go-clamav` through `CLAMAV_*` environment variables or progra
 | `CLAMAV_SOCKET_CONNECT_TIMEOUT` | `SocketConnectTimeout` | `5s` | Maximum time to establish a connection to `clamd` (seconds or Go duration, up to `1h`). |
 | `CLAMAV_SOCKET_READ_TIMEOUT` | `SocketReadTimeout` | `30s` | Maximum time to stream and read the complete daemon reply (seconds or Go duration, up to `1h`). |
 | `CLAMAV_CLIENT_EXCEPTIONS` | `ClientExceptions` | `false` | When `true`, connection, timeout, protocol, and daemon `ERROR` failures return a generic HTTP 500 error instead of a 422 validation failure. |
-| `CLAMAV_PASS_ON_ERROR` | `PassOnError` | `false` | When `true`, scan, transport, timeout, and malformed-reply errors allow the upload to pass validation. Detected viruses (`FOUND`) still fail validation. |
+| `CLAMAV_PASS_ON_ERROR` | `PassOnError` | `false` | When `true`, daemon outage, transport, timeout, and malformed-reply errors allow the upload to pass validation. Detected viruses (`FOUND`), client-side `StreamMaxLength` violations, and unreadable files still fail. |
 | `CLAMAV_SKIP_VALIDATION` | `SkipValidation` | `false` | When truthy (`true`, `1`, `on`, `yes`), skips scanning and passes validation without connecting to `clamd`. |
 | `CLAMAV_FRAMING` | `Framing` | `z` (`FramingNull`) | Command and reply framing: `z`/`null` (NUL-terminated, ClamAV default) or `n`/`newline` (newline-terminated). |
 | `CLAMAV_CHUNK_SIZE` | `ChunkSize` | `65536` (64 KiB) | Streaming chunk buffer size in bytes (`1024` to `1048576`). |
@@ -23,8 +23,8 @@ Configure `laravel-go-clamav` through `CLAMAV_*` environment variables or progra
 
 When `PreferredSocket` is `clamav.PreferredUnixSocket`:
 
-1. If `UnixSocket` exists on disk, the client connects to the Unix domain socket.
-2. If `UnixSocket` does not exist on disk and `TCPSocket` is non-empty, the client falls back to `TCPSocket`.
+1. If `UnixSocket` exists on disk (or `os.Stat` fails with a non-ENOENT error such as permission denied), the client attempts to connect to the Unix domain socket without falling back to TCP.
+2. If `UnixSocket` does not exist (`os.ErrNotExist`) and `TCPSocket` is non-empty, the client falls back to `TCPSocket`.
 3. If `UnixSocket` does not exist and `TCPSocket` is empty (`CLAMAV_TCP_SOCKET=none` or `cfg.TCPSocket = ""`), dialing fails closed with `clamav.ErrConnect`.
 
 When `PreferredSocket` is `clamav.PreferredTCPSocket`, the client connects directly to `TCPSocket` without checking `UnixSocket`.
@@ -35,7 +35,7 @@ Three mutually exclusive modes control what happens when `clamd` cannot complete
 
 1. **Fail closed (default):** `ClientExceptions = false`, `PassOnError = false`. The upload fails validation (HTTP 422) with the configured message.
 2. **Raise application error:** `ClientExceptions = true`, `PassOnError = false`. The rule returns a generic HTTP 500 `*web.Error` (`"ClamAV virus scan failed."`) with a static sentinel cause, and logs only the field path and static error category.
-3. **Explicit fail-open:** `ClientExceptions = false`, `PassOnError = true`. Operational errors allow the upload to pass while logging a warning with the static category. A `FOUND` detection still fails validation.
+3. **Explicit fail-open:** `ClientExceptions = false`, `PassOnError = true`. Operational daemon errors allow the upload to pass while logging a warning with the static category. A `FOUND` detection, a client-side `StreamMaxLength` violation, or an unreadable file never passes.
 
 Enabling both `ClientExceptions` and `PassOnError` fails application startup with `clamav.ErrInvalidConfig`.
 

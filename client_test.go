@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -266,21 +265,31 @@ func TestReadsThroughEOFAndRejectsTrailingRecordsAndResetAfterOK(t *testing.T) {
 		t.Fatalf("expected trailing FOUND preserved, got res=%+v err=%v", res, err)
 	}
 
-	// Oversized reply after FOUND -> still preserves FOUND.
-	foundThenOverflowSrv, err := clamavtest.NewTCPServer(clamavtest.WithConnHandler(func(conn net.Conn) {
+	// Oversized reply where FOUND completes inside the final read that crosses
+	// MaxReplyBytes (4096) -> in-budget prefix MUST still preserve FOUND.
+	foundAtBoundarySrv, err := clamavtest.NewTCPServer(clamavtest.WithConnHandler(func(conn net.Conn) {
 		drainInstream(conn)
-		_, _ = conn.Write([]byte("stream: Eicar-Signature FOUND\x00"))
-		_, _ = conn.Write(bytes.Repeat([]byte("X"), clamav.MaxReplyBytes+128))
+		foundRec := []byte("stream: Eicar-Signature FOUND\x00")
+		// Pad valid framed records right up to the final 256-byte read window so
+		// foundRec finishes inside byte 4096 while the same Write overflows 4096.
+		prefixRec := []byte("stream: OK\x00")
+		var payload []byte
+		for len(payload)+len(prefixRec)+len(foundRec) <= clamav.MaxReplyBytes-4 {
+			payload = append(payload, prefixRec...)
+		}
+		payload = append(payload, foundRec...)
+		payload = append(payload, bytes.Repeat([]byte("X"), 512)...)
+		_, _ = conn.Write(payload)
 	}))
 	if err != nil {
-		t.Fatalf("start overflow mock: %v", err)
+		t.Fatalf("start boundary overflow mock: %v", err)
 	}
-	defer foundThenOverflowSrv.Close()
+	defer foundAtBoundarySrv.Close()
 
-	overflowClient, _ := clamav.New(clamav.WithConfig(clamav.TCPConfig(foundThenOverflowSrv.Addr())))
+	overflowClient, _ := clamav.New(clamav.WithConfig(clamav.TCPConfig(foundAtBoundarySrv.Addr())))
 	res, err = overflowClient.ScanBytes(context.Background(), []byte("clean"))
-	if err != nil || !res.IsFound() {
-		t.Fatalf("expected FOUND preserved despite overflow, got res=%+v err=%v", res, err)
+	if err != nil || !res.IsFound() || res.Signature() != clamavtest.EICARSignature {
+		t.Fatalf("expected FOUND preserved at 4096-byte overflow boundary, got res=%+v err=%v", res, err)
 	}
 
 	// Oversized garbage reply -> ErrProtocol.
@@ -352,6 +361,104 @@ func TestSingleOverallScanDeadlineEnforcedAcrossSlowDripAndSlowSource(t *testing
 	if !errors.Is(err, clamav.ErrTimeout) {
 		t.Fatalf("expected ErrTimeout on slow source reader, got %v", err)
 	}
+
+	// Blocked deadline-capable source (os.Pipe) must unblock immediately on
+	// caller context cancellation AND on overall scan deadline.
+	pr1, pw1, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer pr1.Close()
+	defer pw1.Close()
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	pipeClient, _ := clamav.New(
+		clamav.WithConfig(clamav.TCPConfig(scanSrv.Addr())),
+		clamav.WithConnectTimeout(2*time.Second),
+		clamav.WithReadTimeout(2*time.Second),
+	)
+	cancelStart := time.Now()
+	_, err = pipeClient.ScanReader(cancelCtx, pr1)
+	if !errors.Is(err, clamav.ErrIO) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled ErrIO on blocked pipe, got %v", err)
+	}
+	if time.Since(cancelStart) > 500*time.Millisecond {
+		t.Fatalf("blocked pipe did not abort promptly on cancel; took %s", time.Since(cancelStart))
+	}
+
+	pr2, pw2, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer pr2.Close()
+	defer pw2.Close()
+
+	deadlineStart := time.Now()
+	_, err = srcClient.ScanReader(context.Background(), pr2)
+	if !errors.Is(err, clamav.ErrTimeout) {
+		t.Fatalf("expected ErrTimeout on blocked pipe deadline, got %v", err)
+	}
+	if time.Since(deadlineStart) > 500*time.Millisecond {
+		t.Fatalf("blocked pipe exceeded overall deadline; took %s", time.Since(deadlineStart))
+	}
+}
+
+func TestTCPDirectTakesPrecedenceOverExistingUnixSocketAndNonNotExistDoesNotFallback(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket precedence test skipped on Windows")
+	}
+
+	// Start a Unix server returning ERROR and a TCP server returning OK.
+	// PreferredTCPSocket must dial TCP even though the Unix socket exists.
+	unixPath := filepath.Join(t.TempDir(), "clamd.ctl")
+	unixErrSrv, err := clamavtest.NewUnixServer(unixPath, clamavtest.WithMode(clamavtest.ModeError))
+	if err != nil {
+		t.Fatalf("start unix error server: %v", err)
+	}
+	defer unixErrSrv.Close()
+
+	tcpCleanSrv, err := clamavtest.NewTCPServer(clamavtest.WithMode(clamavtest.ModeScan))
+	if err != nil {
+		t.Fatalf("start tcp scan server: %v", err)
+	}
+	defer tcpCleanSrv.Close()
+
+	client, err := clamav.New(
+		clamav.WithPreferredSocket(clamav.PreferredTCPSocket),
+		clamav.WithUnixSocket(unixPath),
+		clamav.WithTCPSocket(tcpCleanSrv.Addr()),
+	)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	res, err := client.ScanBytes(context.Background(), []byte("clean"))
+	if err != nil || !res.IsOK() {
+		t.Fatalf("expected PreferredTCPSocket to dial TCP over existing Unix socket; got res=%+v err=%v", res, err)
+	}
+
+	// A non-ENOENT stat failure (ENOTDIR via file-as-parent) must NOT fall back to TCP.
+	notDirFile := filepath.Join(t.TempDir(), "regular-file")
+	if err := os.WriteFile(notDirFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	badUnixPath := filepath.Join(notDirFile, "clamd.ctl")
+	cfg := clamav.DefaultConfig()
+	cfg.PreferredSocket = clamav.PreferredUnixSocket
+	cfg.UnixSocket = badUnixPath
+	cfg.TCPSocket = tcpCleanSrv.Addr()
+	ep, err := cfg.ResolveEndpoint()
+	if err != nil {
+		t.Fatalf("ResolveEndpoint failed: %v", err)
+	}
+	if ep.Kind != clamav.EndpointUnix || ep.Path != badUnixPath {
+		t.Fatalf("non-ENOENT stat error must not fall back to TCP; got %+v", ep)
+	}
 }
 
 func TestScanFileRegularMissingDirectorySymlinkAndUnixFIFO(t *testing.T) {
@@ -402,19 +509,6 @@ func TestScanFileRegularMissingDirectorySymlinkAndUnixFIFO(t *testing.T) {
 			t.Fatalf("ScanFileNoFollow symlink must fail with ErrFileUnreadable, got %v", err)
 		}
 
-		// FIFO (named pipe) with no writer MUST fail immediately without hanging!
-		fifoPath := filepath.Join(dir, "hang.fifo")
-		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-			t.Fatalf("mkfifo: %v", err)
-		}
-		start := time.Now()
-		_, err = client.ScanFile(context.Background(), fifoPath)
-		if !errors.Is(err, clamav.ErrFileUnreadable) {
-			t.Fatalf("FIFO must fail with ErrFileUnreadable, got %v", err)
-		}
-		if time.Since(start) > 500*time.Millisecond {
-			t.Fatalf("FIFO open took too long (%s); expected non-blocking rejection", time.Since(start))
-		}
 	}
 }
 

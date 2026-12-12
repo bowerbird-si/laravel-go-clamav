@@ -222,10 +222,13 @@ func (c *Client) scanFileWithOptions(ctx context.Context, path string, noFollow 
 // buffer of [Config.ChunkSize] bytes, stopping immediately if the stream exceeds
 // [Config.StreamMaxLength].
 //
-// One overall deadline covers connect, source reads, command and chunk writes,
-// and reading the complete reply through EOF. If r implements
-// SetReadDeadline(time.Time) error (for example a pipe or net.Conn), the same
-// deadline is applied to source reads. File contents are never logged.
+// One overall deadline covers connect, command and chunk writes, reading the
+// complete reply through EOF, and source reads for readers that honour
+// SetReadDeadline(time.Time) error (such as os.Pipe and net.Conn), which are
+// also interrupted immediately when ctx is canceled. For arbitrary synchronous
+// io.Reader implementations without deadline support, Go's io.Reader contract
+// cannot unblock an in-progress Read; the deadline and cancellation are checked
+// before and after each Read call. File contents are never logged.
 func (c *Client) ScanReader(ctx context.Context, r io.Reader) (ScanResult, error) {
 	if c == nil {
 		return ScanResult{}, invalidConfigError("clamav client is nil")
@@ -259,15 +262,20 @@ func (c *Client) scanReader(ctx context.Context, r io.Reader, sourceIsFile bool)
 	if err := conn.SetDeadline(ioDeadline); err != nil {
 		return ScanResult{}, c.classifyIOError(err, ioCtx, "write")
 	}
+	setter, hasSourceDeadline := r.(readDeadlineSetter)
+	if hasSourceDeadline {
+		// Regular *os.File returns os.ErrNoDeadline; pipes and sockets honour the deadline.
+		if err := setter.SetReadDeadline(ioDeadline); err != nil {
+			hasSourceDeadline = false
+		}
+	}
 	stopCancel := context.AfterFunc(ioCtx, func() {
 		_ = conn.SetDeadline(time.Unix(1, 0))
+		if hasSourceDeadline {
+			_ = setter.SetReadDeadline(time.Unix(1, 0))
+		}
 	})
 	defer stopCancel()
-
-	if setter, ok := r.(readDeadlineSetter); ok {
-		// Regular *os.File ignores deadlines (os.ErrNoDeadline); pipes and sockets honour it.
-		_ = setter.SetReadDeadline(ioDeadline)
-	}
 
 	framing := c.cfg.Framing
 	maxLen := c.cfg.StreamMaxLength
@@ -316,6 +324,14 @@ func (c *Client) scanReader(ctx context.Context, r io.Reader, sourceIsFile bool)
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
+			if errors.Is(ioCtx.Err(), context.Canceled) {
+				return ScanResult{}, &Error{
+					Kind:    ErrIO,
+					Op:      "source_read",
+					Message: "scan canceled while reading input",
+					Err:     ioCtx.Err(),
+				}
+			}
 			if errors.Is(ioCtx.Err(), context.DeadlineExceeded) || isNetTimeout(readErr) {
 				return ScanResult{}, &Error{
 					Kind:    ErrTimeout,
@@ -324,6 +340,9 @@ func (c *Client) scanReader(ctx context.Context, r io.Reader, sourceIsFile bool)
 					Message: fmt.Sprintf("ClamAV operation timed out during source_read after %s", c.cfg.ReadTimeout),
 					Err:     readErr,
 				}
+			}
+			if errors.Is(readErr, ErrFileUnreadable) {
+				return ScanResult{}, readErr
 			}
 			if sourceIsFile {
 				return ScanResult{}, &Error{
@@ -522,7 +541,11 @@ func (c *Client) readRestUntilEOFWithPartial(conn net.Conn, ioCtx context.Contex
 	for {
 		n, err := conn.Read(chunk[:])
 		if n > 0 {
-			if alreadyRead+len(reply)+n > MaxReplyBytes {
+			remaining := MaxReplyBytes - alreadyRead - len(reply)
+			if n > remaining {
+				if remaining > 0 {
+					reply = append(reply, chunk[:remaining]...)
+				}
 				return nil, false, reply, protocolError(fmt.Sprintf("daemon reply exceeded %d bytes", MaxReplyBytes))
 			}
 			reply = append(reply, chunk[:n]...)

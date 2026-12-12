@@ -191,4 +191,24 @@ func TestEarlyWriteFailureAndPrematureOKDeterministicPaths(t *testing.T) {
 			t.Fatalf("expected FOUND preserved across reset, got res=%+v err=%v", res, err)
 		}
 	})
+
+	t.Run("unsupported transport without non-blocking probe fails closed", func(t *testing.T) {
+		t.Parallel()
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+		go func() {
+			_, _ = io.Copy(io.Discard, c2)
+		}()
+		client, err := New(WithConfig(TCPConfig("tcp://127.0.0.1:3310")))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+		client.dialFunc = func(context.Context, string, string) (net.Conn, error) {
+			return c1, nil
+		}
+		if _, err := client.ScanBytes(context.Background(), []byte("hello")); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("expected ErrProtocol for transport lacking non-blocking probe, got %v", err)
+		}
+	})
 }

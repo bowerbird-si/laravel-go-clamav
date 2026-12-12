@@ -1,6 +1,7 @@
 package clamav
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -364,10 +365,11 @@ func (c Config) ResolveEndpoint() (Endpoint, error) {
 		if err := validateUnixPath(c.UnixSocket); err != nil {
 			return Endpoint{}, err
 		}
-		if _, err := os.Stat(c.UnixSocket); err == nil {
+		_, err := os.Stat(c.UnixSocket)
+		if err == nil {
 			return Endpoint{Kind: EndpointUnix, Path: c.UnixSocket}, nil
 		}
-		if strings.TrimSpace(c.TCPSocket) != "" {
+		if errors.Is(err, os.ErrNotExist) && strings.TrimSpace(c.TCPSocket) != "" {
 			return ParseTCPEndpoint(c.TCPSocket)
 		}
 		return Endpoint{Kind: EndpointUnix, Path: c.UnixSocket}, nil
