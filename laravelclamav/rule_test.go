@@ -641,6 +641,25 @@ func TestMultipartUploadsUseScanFileNoFollowAndSecurityInvariants(t *testing.T) 
 	if rawSpy.noFollowCall != 0 || rawSpy.readerCall != 0 {
 		t.Fatalf("mixed invalid slice must not open or scan any file: noFollow=%d reader=%d", rawSpy.noFollowCall, rawSpy.readerCall)
 	}
+
+	// 6. Typed-nil pointer stored in validation.File interface inside a batch
+	// must fail pre-validation without scanning earlier items or panicking.
+	var nilPtrFile *failingValidationFile
+	typedNilField := validation.Field{
+		Path:    "files",
+		Present: true,
+		Value: []validation.File{
+			failingValidationFile{name: "first.txt", openErr: os.ErrNotExist},
+			nilPtrFile,
+		},
+	}
+	err = laravelclamav.Rule().Validate(rawApp.Context(context.Background()), typedNilField)
+	if !errors.As(err, &failure) {
+		t.Fatalf("expected validation.Failure for typed-nil file slice, got %T %v", err, err)
+	}
+	if rawSpy.noFollowCall != 0 || rawSpy.readerCall != 0 {
+		t.Fatalf("typed-nil batch must not scan any file: noFollow=%d reader=%d", rawSpy.noFollowCall, rawSpy.readerCall)
+	}
 }
 
 func TestConfigTimeoutEnvParsingAcceptsSecondsAndDurations(t *testing.T) {

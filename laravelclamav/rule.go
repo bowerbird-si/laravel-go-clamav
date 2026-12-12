@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -133,6 +134,9 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	}
 
 	if file, ok := field.File(); ok {
+		if isNilFile(file) {
+			return field.Fail(message)
+		}
 		// On ordinary Laravel multipart forms bound to *web.Upload (including
 		// rule.Each items), prefer the bound *web.Upload so ScanFileNoFollow
 		// opens the temporary file with O_NONBLOCK|O_NOFOLLOW on Unix.
@@ -205,6 +209,19 @@ func boundUploads(field validation.Field) ([]*web.Upload, bool) {
 	return uploads, true
 }
 
+func isNilFile(f validation.File) bool {
+	if f == nil {
+		return true
+	}
+	rv := reflect.ValueOf(f)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
 func validateAnySlice(
 	ctx context.Context,
 	svc *service,
@@ -218,7 +235,7 @@ func validateAnySlice(
 	for _, item := range items {
 		switch v := item.(type) {
 		case validation.File:
-			if v == nil {
+			if isNilFile(v) {
 				return field.Fail(message)
 			}
 			targets = append(targets, uploadTarget{file: v})
@@ -253,7 +270,7 @@ func validateFileSlice(
 ) error {
 	targets := make([]uploadTarget, 0, len(items))
 	for _, item := range items {
-		if item == nil {
+		if isNilFile(item) {
 			return field.Fail(message)
 		}
 		targets = append(targets, uploadTarget{file: item})

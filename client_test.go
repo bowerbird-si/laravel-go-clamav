@@ -76,6 +76,12 @@ func TestScanCleanAndEICAROverTCPAndUnix(t *testing.T) {
 			t.Fatalf("new tcp client: %v", err)
 		}
 		res, err := client.ScanBytes(context.Background(), []byte("clean payload"))
+		if runtime.GOOS == "windows" {
+			if !errors.Is(err, clamav.ErrProtocol) {
+				t.Fatalf("windows non-blocking probe must fail closed with ErrProtocol, got res=%+v err=%v", res, err)
+			}
+			continue
+		}
 		if err != nil || !res.IsOK() {
 			t.Fatalf("clean tcp (%s): res=%+v err=%v", framing, res, err)
 		}

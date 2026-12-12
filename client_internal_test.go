@@ -1,10 +1,13 @@
 package clamav
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -211,4 +214,113 @@ func TestEarlyWriteFailureAndPrematureOKDeterministicPaths(t *testing.T) {
 			t.Fatalf("expected ErrProtocol for transport lacking non-blocking probe, got %v", err)
 		}
 	})
+
+	t.Run("scripted read straddling MaxReplyBytes preserves FOUND inside cap", func(t *testing.T) {
+		t.Parallel()
+		foundRec := []byte("stream: Eicar-Signature FOUND\x00")
+		// Build a first read of 4050 bytes (exact multiple of "stream: OK\x00" padded to 4050)
+		// followed by a single 80-byte read whose first 30 bytes finish foundRec at byte 4080
+		// while bytes 4081..4130 cross MaxReplyBytes (4096).
+		prefixRec := []byte("stream: OK\x00")
+		var firstRead []byte
+		for len(firstRead)+len(prefixRec) <= 4050 {
+			firstRead = append(firstRead, prefixRec...)
+		}
+		secondRead := append(append([]byte(nil), foundRec...), bytes.Repeat([]byte("X"), 64)...)
+		if len(firstRead) >= MaxReplyBytes || len(firstRead)+len(foundRec) > MaxReplyBytes || len(firstRead)+len(secondRead) <= MaxReplyBytes {
+			t.Fatalf("bad boundary geometry: first=%d found=%d second=%d", len(firstRead), len(foundRec), len(secondRead))
+		}
+		conn := &scriptedReadConn{reads: [][]byte{firstRead, secondRead}}
+		client, err := New(WithConfig(TCPConfig("tcp://127.0.0.1:3310")))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+		client.dialFunc = func(context.Context, string, string) (net.Conn, error) {
+			return conn, nil
+		}
+		res, err := client.ScanBytes(context.Background(), []byte("hello"))
+		if err != nil || !res.IsFound() || res.Signature() != "Eicar-Signature" {
+			t.Fatalf("expected FOUND preserved across straddling overflow read, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("canceled scan never mutates caller reader deadline after return", func(t *testing.T) {
+		t.Parallel()
+		for range 50 {
+			conn := &mockConn{readData: []byte("stream: OK\x00")}
+			client := newMockClient(conn)
+			reader := &reuseTrackingReader{
+				release: make(chan struct{}),
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				time.Sleep(1 * time.Millisecond)
+				cancel()
+			}()
+			_, _ = client.ScanReader(ctx, reader)
+			// Mark reader as returned to caller and reset its deadline; any
+			// still-running AfterFunc callback would trip postReturnWrite.
+			reader.returned.Store(true)
+			_ = reader.SetReadDeadline(time.Time{})
+			time.Sleep(2 * time.Millisecond)
+			if reader.postReturnMutation.Load() {
+				t.Fatal("AfterFunc callback mutated caller reader deadline after ScanReader returned")
+			}
+		}
+	})
+}
+
+type scriptedReadConn struct {
+	reads [][]byte
+	idx   int
+}
+
+func (s *scriptedReadConn) Read(b []byte) (int, error) {
+	if s.idx >= len(s.reads) {
+		return 0, io.EOF
+	}
+	n := copy(b, s.reads[s.idx])
+	s.reads[s.idx] = s.reads[s.idx][n:]
+	if len(s.reads[s.idx]) == 0 {
+		s.idx++
+	}
+	return n, nil
+}
+func (*scriptedReadConn) tryRead([]byte) (int, bool, error) { return 0, true, nil }
+func (*scriptedReadConn) Write(b []byte) (int, error)       { return len(b), nil }
+func (*scriptedReadConn) Close() error                      { return nil }
+func (*scriptedReadConn) LocalAddr() net.Addr               { return dummyAddr("local") }
+func (*scriptedReadConn) RemoteAddr() net.Addr              { return dummyAddr("remote") }
+func (*scriptedReadConn) SetDeadline(time.Time) error       { return nil }
+func (*scriptedReadConn) SetReadDeadline(time.Time) error   { return nil }
+func (*scriptedReadConn) SetWriteDeadline(time.Time) error  { return nil }
+
+type reuseTrackingReader struct {
+	mu                 sync.Mutex
+	release            chan struct{}
+	closed             bool
+	returned           atomic.Bool
+	postReturnMutation atomic.Bool
+}
+
+func (r *reuseTrackingReader) Read([]byte) (int, error) {
+	<-r.release
+	return 0, context.DeadlineExceeded
+}
+
+func (r *reuseTrackingReader) SetReadDeadline(t time.Time) error {
+	if !t.IsZero() && r.returned.Load() {
+		r.postReturnMutation.Store(true)
+	}
+	if !t.IsZero() && !t.After(time.Now()) {
+		r.mu.Lock()
+		if !r.closed {
+			r.closed = true
+			close(r.release)
+		}
+		r.mu.Unlock()
+		// Add a tiny delay inside the callback to catch missing synchronization.
+		time.Sleep(1 * time.Millisecond)
+	}
+	return nil
 }

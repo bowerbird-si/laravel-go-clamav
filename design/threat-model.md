@@ -19,7 +19,7 @@ Adversaries:
 - Integrity of upload screening: an infected upload must never pass validation, an incomplete upload must never pass as clean, and a failed/timed-out/malformed scan must not silently pass unless the operator explicitly opted into `PassOnError`.
 - Confidentiality of server files: HTTP validation accepts only uploaded file values (`validation.File` / `*web.Upload`) and slices of them; direct file scanning validates opened descriptors without blocking on FIFOs.
 - Confidentiality of uploaded contents and daemon internals: file bytes, socket paths, OS errors, and raw daemon text must never be written to logs or HTTP error responses.
-- Server memory and worker availability: scanning large uploads must stream in bounded chunks without buffering whole files, and every scan must complete within a single overall deadline.
+- Server memory and worker availability: scanning large uploads must stream in bounded chunks without buffering whole files, and every scan over regular files, byte slices, and deadline-capable sources must complete within a single overall deadline.
 
 ## Threats and mitigations
 

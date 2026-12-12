@@ -82,10 +82,16 @@ func (c *Client) Ping(ctx context.Context) error {
 	if err := conn.SetDeadline(ioDeadline); err != nil {
 		return c.classifyIOError(err, ioCtx, "write")
 	}
+	cancelDone := make(chan struct{})
 	stopCancel := context.AfterFunc(ioCtx, func() {
+		defer close(cancelDone)
 		_ = conn.SetDeadline(time.Unix(1, 0))
 	})
-	defer stopCancel()
+	defer func() {
+		if !stopCancel() {
+			<-cancelDone
+		}
+	}()
 
 	framing := c.cfg.Framing
 	if err := writeAll(conn, framing.PingCommand()); err != nil {
@@ -134,10 +140,16 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	if err := conn.SetDeadline(ioDeadline); err != nil {
 		return "", c.classifyIOError(err, ioCtx, "write")
 	}
+	cancelDone := make(chan struct{})
 	stopCancel := context.AfterFunc(ioCtx, func() {
+		defer close(cancelDone)
 		_ = conn.SetDeadline(time.Unix(1, 0))
 	})
-	defer stopCancel()
+	defer func() {
+		if !stopCancel() {
+			<-cancelDone
+		}
+	}()
 
 	framing := c.cfg.Framing
 	if err := writeAll(conn, framing.VersionCommand()); err != nil {
@@ -269,13 +281,19 @@ func (c *Client) scanReader(ctx context.Context, r io.Reader, sourceIsFile bool)
 			hasSourceDeadline = false
 		}
 	}
+	cancelDone := make(chan struct{})
 	stopCancel := context.AfterFunc(ioCtx, func() {
+		defer close(cancelDone)
 		_ = conn.SetDeadline(time.Unix(1, 0))
 		if hasSourceDeadline {
 			_ = setter.SetReadDeadline(time.Unix(1, 0))
 		}
 	})
-	defer stopCancel()
+	defer func() {
+		if !stopCancel() {
+			<-cancelDone
+		}
+	}()
 
 	framing := c.cfg.Framing
 	maxLen := c.cfg.StreamMaxLength
