@@ -6,10 +6,8 @@
 
 Go port of [`sunspikes/clamav-validator`](https://github.com/sunspikes/clamav-validator): ClamAV virus scan validation for uploads.
 
-It aims to produce the same output as the PHP package on Laravel for Go, and is tested against fixtures
+It produces the same validation outcomes as the PHP package on Laravel for Go, tested against fixtures
 that PHP itself generates.
-
-**Status:** in development, not released yet.
 
 ## Quick start
 
@@ -18,22 +16,50 @@ go get github.com/bowerbird-si/laravel-go-clamav
 ```
 
 ```go
-package clamav_test
+package main
 
 import (
 	"fmt"
 
-	"github.com/bowerbird-si/laravel-go-clamav"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+
+	"github.com/bowerbird-si/laravel-go-clamav/laravelclamav"
 )
 
-// The quick start: the README shows this example, and CI runs it.
-func Example() {
-	fmt.Println(clamav.Version != "")
-	// Output: true
+type uploadDocument struct {
+	Document *web.Upload `json:"document"`
+}
+
+func (f *uploadDocument) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Document, rule.Required, laravelclamav.Rule()),
+	)
+}
+
+func appOptions() laravel.Options {
+	return laravel.Options{
+		Packages: []laravel.Package{laravelclamav.New()},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Post("/documents", func(r *web.Request) *web.Response {
+					form, err := r.Validate[uploadDocument]()
+					if err != nil {
+						return web.Fail(err)
+					}
+					return web.Text(fmt.Sprintf("Accepted clean upload: %s", form.Document.Name))
+				})
+			},
+		},
+	}
 }
 ```
 
-The same code is in [`example_test.go`](example_test.go); CI compiles it, and runs it when it has an `// Output:` line.
+The same code is in [`laravelclamav/example_test.go`](laravelclamav/example_test.go) (CI compiles it; it requires a running application and `clamd` socket to serve requests). A standalone core client example that runs in CI is in [`example_test.go`](example_test.go).
 
 ## PHP parity
 
@@ -49,7 +75,11 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+- **`config.socket_connect_timeout`:** Defaults to a 5-second connect timeout; configurable via `CLAMAV_SOCKET_CONNECT_TIMEOUT`.
+- **`rule.input_sources`:** The `laravelclamav.Rule()` rule accepts only uploaded file values (or a slice of them); to scan a file on disk, call `Client.ScanFile` or `laravelclamav.ScanFile`.
+- **`provider.publish_assets`:** Configuration and validation messages are configured via `CLAMAV_*` environment variables and `laravelclamav.Config` instead of `vendor:publish` PHP config and language files.
+- **`provider.string_rule_registration`:** Attach the typed `laravelclamav.Rule()` via `rule.Field(...)` or `rule.Each(...)` rather than referencing a global `'clamav'` rule string.
+- **Stream size cap and wire framing defaults:** The Go client enforces a client-side `CLAMAV_STREAM_MAX_LENGTH` cap (default 25 MiB; adjust to match your `clamd.conf` `StreamMaxLength`) and defaults to ClamAV's recommended `z` (NUL-terminated) framing (`CLAMAV_FRAMING=n` selects newline framing).
 
 ## Installation and configuration
 
@@ -64,7 +94,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-clamav/blob/main/docs
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-41 tests · 39 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+42 tests · 39 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
