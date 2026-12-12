@@ -6,6 +6,13 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+Requires `go.laravel.com` v0.3.0 (Go 1.27 or newer).
+
 ### Added
 
-- The package scaffold.
+- Framework-free, stdlib-only `clamav` package implementing the `clamd` wire protocol (`INSTREAM`, `PING`, and `VERSION`) over Unix domain sockets and TCP sockets with `z` (NUL-terminated) and `n` (newline-terminated) framing, bounded chunked streaming, `StreamMaxLength` enforcement, a single overall deadline, Unix `O_NONBLOCK` / `O_NOFOLLOW` regular-file validation, observed premature-`OK` rejection, and strict read-through-EOF reply parsing.
+- `laravelclamav` adapter package for Laravel for Go v0.3.0 with `Config` (`CLAMAV_*` environment configuration), `Package` (`laravelclamav.New`), the `laravelclamav.Rule()` validation rule for uploaded files and slices, fail-closed error handling with opt-in `ClientExceptions` and `PassOnError`, generic HTTP 500 error responses, category-only structured logging, and context helpers.
+- `clamavtest` testing package with a thread-safe in-memory `Fake` (refused outside `APP_ENV=testing`) and an in-process mock `clamd` server (TCP and Unix) using only the standard EICAR test string.
+- Full conformance verification against all 39 PHP fixtures synced from `bowerbird-si/laravel-rust-clamav@b93fed749c4e` (`full` parity: 20 covered, 4 diverged, 0 planned), threat model (`design/threat-model.md`), four Go fuzz targets with committed seed corpora, and user documentation in `docs/`.
