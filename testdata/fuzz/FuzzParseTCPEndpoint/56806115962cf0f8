@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\U00090433\xb3")
