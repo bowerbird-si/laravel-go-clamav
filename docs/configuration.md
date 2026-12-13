@@ -12,7 +12,7 @@ Configure `laravel-go-clamav` through `CLAMAV_*` environment variables or progra
 | `CLAMAV_SOCKET_CONNECT_TIMEOUT` | `SocketConnectTimeout` | `5s` | Maximum time to establish a connection to `clamd` (seconds or Go duration, up to `1h`). |
 | `CLAMAV_SOCKET_READ_TIMEOUT` | `SocketReadTimeout` | `30s` | Maximum time to stream and read the complete daemon reply (seconds or Go duration, up to `1h`). |
 | `CLAMAV_CLIENT_EXCEPTIONS` | `ClientExceptions` | `false` | When `true`, connection, timeout, protocol, and daemon `ERROR` failures return a generic HTTP 500 error instead of a 422 validation failure. |
-| `CLAMAV_PASS_ON_ERROR` | `PassOnError` | `false` | When `true`, daemon outage, transport, timeout, and malformed-reply errors allow the upload to pass validation. Detected viruses (`FOUND`), client-side `StreamMaxLength` violations, and unreadable files still fail. |
+| `CLAMAV_PASS_ON_ERROR` | `PassOnError` | `false` | When `true`, the operational scanner errors listed below allow the upload to pass validation. |
 | `CLAMAV_SKIP_VALIDATION` | `SkipValidation` | `false` | When truthy (`true`, `1`, `on`, `yes`), skips scanning and passes validation without connecting to `clamd`. |
 | `CLAMAV_FRAMING` | `Framing` | `z` (`FramingNull`) | Command and reply framing: `z`/`null` (NUL-terminated, ClamAV default) or `n`/`newline` (newline-terminated). |
 | `CLAMAV_CHUNK_SIZE` | `ChunkSize` | `65536` (64 KiB) | Streaming chunk buffer size in bytes (`1024` to `1048576`). |
@@ -35,7 +35,7 @@ Three mutually exclusive modes control what happens when `clamd` cannot complete
 
 1. **Fail closed (default):** `ClientExceptions = false`, `PassOnError = false`. The upload fails validation (HTTP 422) with the configured message.
 2. **Raise application error:** `ClientExceptions = true`, `PassOnError = false`. The rule returns a generic HTTP 500 `*web.Error` (`"ClamAV virus scan failed."`) with a static sentinel cause, and logs only the field path and static error category.
-3. **Explicit fail-open:** `ClientExceptions = false`, `PassOnError = true`. Operational daemon errors allow the upload to pass while logging a warning with the static category. A `FOUND` detection, a client-side `StreamMaxLength` violation, or an unreadable file never passes.
+3. **Explicit fail-open:** `ClientExceptions = false`, `PassOnError = true`. A daemon `ERROR` verdict or an error matching `clamav.ErrConnect`, `clamav.ErrTimeout`, `clamav.ErrIO`, `clamav.ErrProtocol`, or `clamav.ErrDaemonError` allows the upload to pass and logs a warning with the static category. Virus detections, client-side stream limit violations, unreadable files, invalid configuration, and unclassified custom scanner errors still reject the upload.
 
 Enabling both `ClientExceptions` and `PassOnError` fails application startup with `clamav.ErrInvalidConfig`.
 

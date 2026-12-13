@@ -94,7 +94,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-clamav/blob/main/docs
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-45 tests · 39 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+46 tests · 39 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

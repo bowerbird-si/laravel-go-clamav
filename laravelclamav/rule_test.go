@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -259,6 +260,38 @@ func TestErrorPoliciesFailClosedClientExceptionsPassOnErrorAndGeneric500(t *test
 	passFoundApp.WithHeader("Accept", "application/json").Upload("/api/single", nil,
 		webtest.File{Field: "file", Name: "eicar.txt", Content: []byte("payload")},
 	).AssertStatus(http.StatusUnprocessableEntity)
+}
+
+func TestPassOnErrorAllowsOnlyKnownOperationalScannerErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"connect", clamav.ErrConnect, http.StatusOK},
+		{"timeout", fmt.Errorf("scan: %w", clamav.ErrTimeout), http.StatusOK},
+		{"io", clamav.ErrIO, http.StatusOK},
+		{"protocol", clamav.ErrProtocol, http.StatusOK},
+		{"daemon", clamav.ErrDaemonError, http.StatusOK},
+		{"unclassified", errors.New("custom scanner error"), http.StatusUnprocessableEntity},
+		{"raw deadline", context.DeadlineExceeded, http.StatusUnprocessableEntity},
+		{"invalid config", clamav.ErrInvalidConfig, http.StatusUnprocessableEntity},
+		{"joined invalid config", errors.Join(clamav.ErrIO, clamav.ErrInvalidConfig), http.StatusUnprocessableEntity},
+		{"joined stream limit", errors.Join(clamav.ErrTimeout, clamav.ErrStreamLimitExceeded), http.StatusUnprocessableEntity},
+		{"joined unreadable", errors.Join(clamav.ErrIO, clamav.ErrFileUnreadable), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newUploadApp(t, laravelclamav.New(func(cfg *laravelclamav.Config) {
+				cfg.PassOnError = true
+				cfg.Scanner = &spyScanner{err: tc.err}
+			}), nil, nil)
+			app.WithHeader("Accept", "application/json").Upload("/api/single", nil,
+				webtest.File{Field: "file", Name: "doc.txt", Content: []byte("clean")},
+			).AssertStatus(tc.want)
+		})
+	}
 }
 
 func TestSkipValidationPassesWithoutConnecting(t *testing.T) {

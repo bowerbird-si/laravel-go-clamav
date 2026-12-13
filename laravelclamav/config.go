@@ -56,15 +56,13 @@ type Config struct {
 	// PHP equivalent: config('clamav.client_exceptions').
 	ClientExceptions bool
 
-	// PassOnError explicitly allows uploads to pass validation when clamd is
-	// unreachable, times out, returns ERROR, or sends a malformed reply
-	// (CLAMAV_PASS_ON_ERROR, default false).
+	// PassOnError allows daemon ERROR verdicts and scanner errors matching
+	// [clamav.ErrConnect], [clamav.ErrTimeout], [clamav.ErrIO],
+	// [clamav.ErrProtocol], or [clamav.ErrDaemonError].
+	// CLAMAV_PASS_ON_ERROR defaults to false. Cannot be combined with ClientExceptions.
 	//
-	// Fail closed by default: leave false unless you intentionally trade virus
-	// screening for availability during daemon outages. Detected viruses (FOUND),
-	// client-side StreamMaxLength violations (ErrStreamLimitExceeded), and
-	// unreadable files (ErrFileUnreadable) never pass under PassOnError. Cannot
-	// be combined with ClientExceptions.
+	// Detected viruses, unreadable files, client-side stream limit violations,
+	// invalid configuration, and unclassified scanner errors still reject uploads.
 	PassOnError bool
 
 	// SkipValidation bypasses ClamAV scanning and passes validation without

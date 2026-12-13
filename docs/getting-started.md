@@ -5,6 +5,7 @@ Install `laravel-go-clamav`, register `laravelclamav.New()`, and validate your f
 ## Prerequisites
 
 - Go 1.27 or newer
+- A Unix platform for real upload scanning, including when `clamd` runs over TCP. On Windows and other non-Unix platforms, built-in streaming scans fail with `ErrProtocol` and `ScanFileNoFollow` fails with `ErrFileUnreadable`. See [Security](security.md).
 - A Laravel for Go (`go.laravel.com` v0.3) application
 - A reachable `clamd` daemon listening on a Unix domain socket (default `/var/run/clamav/clamd.ctl`) or TCP socket (default `tcp://127.0.0.1:3310`)
 

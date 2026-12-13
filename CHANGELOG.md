@@ -6,6 +6,16 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- Enforce the documented operational-error scope of `PassOnError` for custom scanners. Only errors matching the ClamAV connection, timeout, I/O, protocol, or daemon error sentinels can pass.
+
+### Documentation
+
+- Clarify that real upload scanning requires Unix, including over TCP, and document the non-Unix errors.
+
 ## [0.1.0] - 2026-12-12
 
 Requires `go.laravel.com` v0.3.0 (Go 1.27 or newer).

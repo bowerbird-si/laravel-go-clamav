@@ -69,9 +69,9 @@ func (r ValidationRule) Message(message string) ValidationRule {
 
 // PassOnError overrides [Config.PassOnError] for this field.
 //
-// When true, unreachable daemons, timeouts, daemon ERROR replies, and malformed
-// replies pass validation instead of failing. Detected viruses (FOUND),
-// client-side StreamMaxLength violations, and unreadable files never pass.
+// When true, the rule allows the operational scanner errors listed in
+// [Config.PassOnError]. All other scanner failures and detections still reject
+// the upload.
 func (r ValidationRule) PassOnError(pass bool) ValidationRule {
 	r.passOnError = &pass
 	return r
@@ -371,9 +371,7 @@ func validateFileItem(
 				Err:     staticCategorySentinel(err),
 			}
 		}
-		// Client-side StreamMaxLength violations are upload-size rejections, not
-		// daemon outages, so PassOnError never lets oversized uploads pass.
-		if passOnError && !errors.Is(err, clamav.ErrStreamLimitExceeded) {
+		if passOnError && isOperationalScanError(err) {
 			slog.WarnContext(ctx, "clamav: client error ignored because pass_on_error is enabled",
 				"field", field.Path,
 				"category", category,
@@ -428,6 +426,18 @@ func validateFileItem(
 		)
 		return field.Fail(message)
 	}
+}
+
+func isOperationalScanError(err error) bool {
+	// A joined error can include both an operational failure and a rejection.
+	if errors.Is(err, clamav.ErrStreamLimitExceeded) || errors.Is(err, clamav.ErrInvalidConfig) {
+		return false
+	}
+	return errors.Is(err, clamav.ErrConnect) ||
+		errors.Is(err, clamav.ErrTimeout) ||
+		errors.Is(err, clamav.ErrIO) ||
+		errors.Is(err, clamav.ErrProtocol) ||
+		errors.Is(err, clamav.ErrDaemonError)
 }
 
 func scanUploaded(ctx context.Context, svc *service, file validation.File, upload *web.Upload) (clamav.ScanResult, error) {

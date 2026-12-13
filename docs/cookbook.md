@@ -92,4 +92,4 @@ func (f *uploadDebugLog) Rules() validation.Rules {
 }
 ```
 
-**How it works and pitfalls:** `PassOnError(true)` permits operational errors from `clamd` (or a custom `Scanner`) to pass while logging a warning with the static category. A `FOUND` reply, a client-side `StreamMaxLength` violation (`ErrStreamLimitExceeded`), and an unreadable file (`ErrFileUnreadable`) never pass. If `CLAMAV_CLIENT_EXCEPTIONS=true` is enabled globally, pair `.ClientExceptions(false)` with `.PassOnError(true)` because combining both returns HTTP 500.
+**How it works and pitfalls:** `PassOnError(true)` permits the [listed operational errors](configuration.md#error-handling-policy) from `clamd` or a custom `Scanner` and logs a warning with the static category. Unclassified scanner errors still reject the upload. If `CLAMAV_CLIENT_EXCEPTIONS=true` is enabled globally, pair `.ClientExceptions(false)` with `.PassOnError(true)` because combining both returns HTTP 500.
