@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -244,29 +245,52 @@ func TestEarlyWriteFailureAndPrematureOKDeterministicPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("canceled scan never mutates caller reader deadline after return", func(t *testing.T) {
+	t.Run("canceled scan waits for AfterFunc callback before returning", func(t *testing.T) {
 		t.Parallel()
-		for range 50 {
+		synctest.Test(t, func(t *testing.T) {
 			conn := &mockConn{readData: []byte("stream: OK\x00")}
 			client := newMockClient(conn)
 			reader := &reuseTrackingReader{
-				release: make(chan struct{}),
+				readStarted:     make(chan struct{}),
+				releaseRead:     make(chan struct{}),
+				callbackEntered: make(chan struct{}),
+				releaseCallback: make(chan struct{}),
 			}
 			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			scanDone := make(chan struct{})
 			go func() {
-				time.Sleep(1 * time.Millisecond)
-				cancel()
+				_, _ = client.ScanReader(ctx, reader)
+				close(scanDone)
 			}()
-			_, _ = client.ScanReader(ctx, reader)
-			// Mark reader as returned to caller and reset its deadline; any
-			// still-running AfterFunc callback would trip postReturnWrite.
+
+			<-reader.readStarted
+			cancel()
+			<-reader.callbackEntered
+
+			// Read is unblocked while the AfterFunc callback is still held open.
+			// ScanReader must wait for the callback to finish before returning.
+			synctest.Wait()
+			select {
+			case <-scanDone:
+				close(reader.releaseCallback)
+				t.Fatal("ScanReader returned while AfterFunc callback was still active")
+			default:
+			}
+
+			close(reader.releaseCallback)
+			<-scanDone
+
+			// Mark reader as returned to caller and reset its deadline; any late
+			// AfterFunc mutation would trip postReturnMutation.
 			reader.returned.Store(true)
 			_ = reader.SetReadDeadline(time.Time{})
-			time.Sleep(2 * time.Millisecond)
+			synctest.Wait()
 			if reader.postReturnMutation.Load() {
 				t.Fatal("AfterFunc callback mutated caller reader deadline after ScanReader returned")
 			}
-		}
+		})
 	})
 }
 
@@ -297,14 +321,24 @@ func (*scriptedReadConn) SetWriteDeadline(time.Time) error  { return nil }
 
 type reuseTrackingReader struct {
 	mu                 sync.Mutex
-	release            chan struct{}
+	readStarted        chan struct{}
+	releaseRead        chan struct{}
+	callbackEntered    chan struct{}
+	releaseCallback    chan struct{}
+	readSignaled       bool
 	closed             bool
 	returned           atomic.Bool
 	postReturnMutation atomic.Bool
 }
 
 func (r *reuseTrackingReader) Read([]byte) (int, error) {
-	<-r.release
+	r.mu.Lock()
+	if !r.readSignaled {
+		r.readSignaled = true
+		close(r.readStarted)
+	}
+	r.mu.Unlock()
+	<-r.releaseRead
 	return 0, context.DeadlineExceeded
 }
 
@@ -314,13 +348,19 @@ func (r *reuseTrackingReader) SetReadDeadline(t time.Time) error {
 	}
 	if !t.IsZero() && !t.After(time.Now()) {
 		r.mu.Lock()
-		if !r.closed {
+		first := !r.closed
+		if first {
 			r.closed = true
-			close(r.release)
+			close(r.releaseRead)
+			close(r.callbackEntered)
 		}
 		r.mu.Unlock()
-		// Add a tiny delay inside the callback to catch missing synchronization.
-		time.Sleep(1 * time.Millisecond)
+		if first {
+			<-r.releaseCallback
+			if r.returned.Load() {
+				r.postReturnMutation.Store(true)
+			}
+		}
 	}
 	return nil
 }
